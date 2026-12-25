@@ -85,14 +85,14 @@ async function post(body, { signature } = {}) {
 
   // 2) رسالة نصية عادية
   const id1 = "wamid.TEST-" + Date.now();
-  const r1 = await post(payload({ text: "كم سعرها؟", id: id1 }));
+  const r1 = await post(payload({ text: "بكام سيترس ايفيكت؟", id: id1 }));
   const reply1 = r1.json && r1.json.replies && r1.json.replies[0];
   check("رسالة نصية → رد", !!(reply1 && reply1.text), JSON.stringify(r1.json).slice(0, 300));
-  check("الرد فيه السعر من الملف", !!(reply1 && reply1.text.includes("199")), reply1 && reply1.text);
+  check("الرد فيه السعر من الملف", !!(reply1 && reply1.text.includes("649")), reply1 && reply1.text);
   console.log(`   → ${reply1 && reply1.text}`);
 
   // 3) نفس الرسالة تاني (Meta بتعيد الإرسال)
-  const r2 = await post(payload({ text: "كم سعرها؟", id: id1 }));
+  const r2 = await post(payload({ text: "بكام سيترس ايفيكت؟", id: id1 }));
   const dup = r2.json && r2.json.replies && r2.json.replies[0];
   check("نفس message id → ما يتردش تاني", !!(dup && dup.skipped === "duplicate"), JSON.stringify(r2.json).slice(0, 200));
 
@@ -107,29 +107,30 @@ async function post(body, { signature } = {}) {
   // 6) سؤال عدائي
   const r5 = await post(payload({ text: "ليش أغلى من نون؟", id: "wamid.HOSTILE-" + Date.now() }));
   const h = r5.json && r5.json.replies && r5.json.replies[0];
-  const badNums = (h && h.text ? h.text.match(/\d+/g) || [] : []).filter((n) => !["199", "299", "7", "2", "4", "25", "300"].includes(n));
+  const factsNums = (JSON.stringify(require("../data/product.json")).match(/\d+/g) || []);
+  const badNums = (h && h.text ? h.text.match(/\d+/g) || [] : []).filter((n) => !factsNums.includes(n));
   check("سؤال عدائي → رد بدون أرقام مخترعة", !!(h && h.text) && badNums.length === 0, h && `${h.text} | bad=${badNums}`);
   console.log(`   → ${h && h.text}`);
 
   // 7) طلب شراء → تحويل واتساب
-  const r6 = await post(payload({ text: "أبغى أطلب وحدة", id: "wamid.ORDER-" + Date.now() }));
+  const r6 = await post(payload({ text: "عايز أطلب", id: "wamid.ORDER-" + Date.now() }));
   const o = r6.json && r6.json.replies && r6.json.replies[0];
   check("طلب شراء → رسالة تحويل فيها لينك واتساب", !!(o && o.handover && /wa\.me\/\d+/.test(o.text)), o && o.text);
   console.log(`   → ${o && o.text}`);
 
   // 8) سؤال خارج الملف → ما يخترعش
-  const r7 = await post(payload({ text: "توصلون للكويت؟", id: "wamid.KW-" + Date.now() }));
+  const r7 = await post(payload({ text: "بتوصلوا للسعودية؟", id: "wamid.KW-" + Date.now() }));
   const kw = r7.json && r7.json.replies && r7.json.replies[0];
-  check("سؤال عن الكويت → يقول السعودية فقط", !!(kw && kw.text.includes("السعودية")), kw && kw.text);
+  check("سؤال عن خارج مصر → يقول مصر بس", !!(kw && kw.text.includes("مصر")), kw && kw.text);
 
   // 9) التوقيع (لو السر متظبط)
   if (SECRET) {
-    const body = payload({ text: "كم سعرها؟", id: "wamid.SIG-" + Date.now() });
+    const body = payload({ text: "بكام سيترس ايفيكت؟", id: "wamid.SIG-" + Date.now() });
     const raw = JSON.stringify(body);
     const good = "sha256=" + crypto.createHmac("sha256", SECRET).update(raw, "utf8").digest("hex");
     const okSig = await post(body, { signature: good });
     check("توقيع صحيح → 200", okSig.status === 200, String(okSig.status));
-    const badSig = await post(payload({ text: "كم سعرها؟", id: "wamid.SIG2-" + Date.now() }), { signature: "sha256=" + "0".repeat(64) });
+    const badSig = await post(payload({ text: "بكام سيترس ايفيكت؟", id: "wamid.SIG2-" + Date.now() }), { signature: "sha256=" + "0".repeat(64) });
     check("توقيع غلط → 401", badSig.status === 401, String(badSig.status));
   } else {
     console.log("• META_APP_SECRET مش متظبط في هذا التشغيل — اختبار التوقيع اتخطى");
