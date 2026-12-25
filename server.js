@@ -2,6 +2,7 @@
 // كل حقائق المنتج في data/product.json — عدّل الملف وانشر، مش محتاج تلمس الكود.
 
 const http = require("http");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -264,8 +265,8 @@ async function handleChat(body) {
 
   const wantsHuman = hasAny(userText, HUMAN_INTENT);
   const wantsOrder = hasAny(userText, ORDER_INTENT);
-  const orderReply = `تمام 🙌 أوصلك بالمسؤول على الواتساب يكمّل معك الطلب ويأكد لك التفاصيل. اضغط الزر تحت.`;
-  const humanReply = `أكيد، أوصلك بالمسؤول على الواتساب يرد عليك مباشرة. اضغط الزر تحت.`;
+  const orderReply = `تمام 🙌 أوصلك بالمسؤول على الواتساب يكمّل معك الطلب ويأكد لك التفاصيل.`;
+  const humanReply = `أكيد، أوصلك بالمسؤول على الواتساب يرد عليك مباشرة.`;
 
   let reply = null;
   let source = "rules";
@@ -331,6 +332,140 @@ async function handleChat(body) {
   };
 }
 
+// ---------- واتساب (Cloud API) ----------
+const WA = {
+  token: process.env.WHATSAPP_TOKEN || "",
+  phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID || "",
+  verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || "",
+  appSecret: process.env.META_APP_SECRET || "",
+  humanNumber: process.env.WHATSAPP_HUMAN_NUMBER || "",
+  version: process.env.GRAPH_VERSION || "v23.0",
+  dryRun: process.env.WHATSAPP_DRY_RUN === "1",
+};
+
+const MAX_TEXT = 3900; // حد واتساب 4096 حرف
+
+// ذاكرة المحادثة لكل رقم (آخر 6 رسائل، تنسى بعد 45 دقيقة)
+const convos = new Map(); // from -> {at, messages: []}
+const CONVO_TTL = 45 * 60 * 1000;
+
+function convoFor(from) {
+  const now = Date.now();
+  const c = convos.get(from);
+  if (!c || now - c.at > CONVO_TTL) {
+    const fresh = { at: now, messages: [] };
+    convos.set(from, fresh);
+    return fresh;
+  }
+  c.at = now;
+  return c;
+}
+
+// منع التكرار: Meta تعيد إرسال نفس الرسالة لو ما ردّينا بسرعة
+const seenIds = new Map();
+function alreadySeen(id) {
+  const now = Date.now();
+  if (seenIds.size > 800) {
+    for (const [k, t] of seenIds) if (now - t > 6 * 3600 * 1000) seenIds.delete(k);
+  }
+  if (seenIds.has(id)) return true;
+  seenIds.set(id, now);
+  return false;
+}
+
+function verifySignature(rawBody, header) {
+  if (!WA.appSecret) return "no-secret"; // التحقق غير مفعّل
+  if (!header || !header.startsWith("sha256=")) return false;
+  const expected = crypto.createHmac("sha256", WA.appSecret).update(rawBody, "utf8").digest("hex");
+  const got = header.slice(7);
+  const a = Buffer.from(expected, "hex");
+  const b = Buffer.from(got, "hex");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function sendWhatsApp(to, text) {
+  const body = String(text || "").slice(0, MAX_TEXT);
+  if (!WA.token || !WA.phoneId) {
+    console.log("[wa] skip send: missing WHATSAPP_TOKEN or WHATSAPP_PHONE_NUMBER_ID");
+    return { ok: false, reason: "not_configured" };
+  }
+  if (WA.dryRun) {
+    console.log(`[wa][dry-run] to=${to} text=${body.replace(/\n/g, " ").slice(0, 300)}`);
+    return { ok: true, dryRun: true };
+  }
+  try {
+    const res = await fetch(`https://graph.facebook.com/${WA.version}/${WA.phoneId}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${WA.token}` },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to,
+        type: "text",
+        text: { preview_url: false, body },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const respText = await res.text();
+    if (!res.ok) console.error(`[wa] send ${res.status}: ${respText.slice(0, 400)}`);
+    return { ok: res.ok, status: res.status };
+  } catch (err) {
+    console.error("[wa] send error:", err.message);
+    return { ok: false, reason: err.message };
+  }
+}
+
+// نفس منطق الشات بالظبط، بس بذاكرة محادثة لكل رقم
+async function replyForWhatsApp(from, text) {
+  const c = convoFor(from);
+  c.messages.push({ role: "user", content: text });
+  const out = await handleChat({ messages: c.messages });
+  c.messages.push({ role: "assistant", content: out.reply });
+  if (c.messages.length > 12) c.messages = c.messages.slice(-12);
+
+  let body = out.reply;
+  if (out.handover && out.handover.needed) {
+    const facts = loadFacts();
+    const human = String(WA.humanNumber || (facts.store && facts.store.whatsapp) || "").replace(/[^\d]/g, "");
+    const product = (facts.product && facts.product.name) || "المنتج";
+    const shortText = `طلب: ${product}\nآخر رسالة: ${String(text).slice(0, 120)}`;
+    const link = human ? `https://wa.me/${human}?text=${encodeURIComponent(shortText)}` : out.handover.wa_link;
+    body += `\n\nللمتابعة مع المسؤول مباشرة: ${link}`;
+  }
+  return { text: body, source: out.source, handover: !!(out.handover && out.handover.needed) };
+}
+
+// يعالج payload الويب هوك، ويرجّع قائمة الردود (بدون إرسال لو dry=true)
+async function handleWebhook(payload, opts = {}) {
+  const replies = [];
+  const businessNumbers = new Set(
+    (process.env.WHATSAPP_BUSINESS_NUMBERS || "").split(",").map((x) => x.replace(/[^\d]/g, "")).filter(Boolean)
+  );
+  for (const entry of payload.entry || []) {
+    for (const change of entry.changes || []) {
+      const value = change.value || {};
+      if (Array.isArray(value.statuses) && value.statuses.length) continue; // تقارير التسليم — نتجاهلها
+      for (const msg of value.messages || []) {
+        if (msg.type !== "text") continue; // نرد على النصوص بس
+        const from = String(msg.from || "");
+        if (!from) continue;
+        if (businessNumbers.has(from.replace(/[^\d]/g, ""))) continue; // رسائل المتجر نفسه
+        if (msg.id && alreadySeen(msg.id)) {
+          replies.push({ to: from, id: msg.id, skipped: "duplicate" });
+          continue;
+        }
+        const text = (msg.text && msg.text.body ? msg.text.body : "").trim();
+        if (!text) continue;
+        const r = await replyForWhatsApp(from, text);
+        replies.push({ to: from, id: msg.id, text: r.text, source: r.source, handover: r.handover });
+        if (!opts.dry) await sendWhatsApp(from, r.text);
+      }
+    }
+  }
+  return replies;
+}
+
 // ---------- HTTP ----------
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -352,6 +487,49 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
 
   if (url.pathname === "/healthz") return send(res, 200, "ok");
+
+  if (url.pathname === "/webhook" && req.method === "GET") {
+    const mode = url.searchParams.get("hub.mode");
+    const token = url.searchParams.get("hub.verify_token");
+    const challenge = url.searchParams.get("hub.challenge");
+    if (mode === "subscribe" && WA.verifyToken && token === WA.verifyToken) {
+      console.log("[wa] webhook verified");
+      return send(res, 200, challenge || "", "text/plain; charset=utf-8");
+    }
+    console.log("[wa] webhook verification failed");
+    return send(res, 403, "forbidden");
+  }
+
+  if (url.pathname === "/webhook" && req.method === "POST") {
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+      if (raw.length > 200000) req.destroy();
+    });
+    req.on("end", async () => {
+      const sig = verifySignature(raw, req.headers["x-hub-signature-256"]);
+      if (sig === false) {
+        console.error("[wa] bad signature");
+        return send(res, 401, "bad signature");
+      }
+      if (sig === "no-secret") console.log("[wa] META_APP_SECRET not set - signature not verified");
+      let payload;
+      try {
+        payload = JSON.parse(raw || "{}");
+      } catch (e) {
+        return send(res, 400, "bad json");
+      }
+      const dry = url.searchParams.get("dry") === "1" || req.headers["x-dry-run"] === "1";
+      try {
+        const replies = await handleWebhook(payload, { dry });
+        send(res, 200, JSON.stringify({ ok: true, replies }), MIME[".json"]);
+      } catch (err) {
+        console.error("[wa] webhook error", err.message);
+        send(res, 200, JSON.stringify({ ok: false, error: err.message }), MIME[".json"]);
+      }
+    });
+    return;
+  }
 
   if (url.pathname === "/api/chat" && req.method === "POST") {
     let raw = "";
@@ -397,7 +575,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
+  console.log(`whatsapp: ${WA.token ? "token set" : "no token"} | phoneId: ${WA.phoneId || "-"} | verifyToken: ${WA.verifyToken ? "set" : "missing"} | appSecret: ${WA.appSecret ? "set" : "missing"}${WA.dryRun ? " | DRY RUN" : ""}`);
   console.log(`listening on ${PORT} | ${process.env.GEMINI_API_KEY ? "gemini:" + MODELS[0] : process.env.GROQ_API_KEY ? "groq:" + GROQ_MODEL : "rules-only (no AI key)"}`);
 });
 
-module.exports = { handleChat, ungroundedNumbers, ruleAnswer, numbersIn };
+module.exports = { handleChat, ungroundedNumbers, ruleAnswer, numbersIn, handleWebhook, verifySignature };
