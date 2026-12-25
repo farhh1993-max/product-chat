@@ -1,0 +1,14 @@
+{
+  "name": "mubarmij-chat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "شات خدمة عملاء يرد فوري بالعربي على أسئلة المنتج (سعر، توصيل، دفع عند الاستلام، استرجاع)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/qa.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
