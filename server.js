@@ -432,6 +432,7 @@ const WA = {
   verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || "",
   appSecret: process.env.META_APP_SECRET || "",
   humanNumber: process.env.WHATSAPP_HUMAN_NUMBER || "",
+  wabaId: process.env.WHATSAPP_WABA_ID || "2716606488810984",
   version: process.env.GRAPH_VERSION || "v23.0",
   dryRun: process.env.WHATSAPP_DRY_RUN === "1",
 };
@@ -620,6 +621,58 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
 
   if (url.pathname === "/healthz") return send(res, 200, "ok");
+
+
+  if (url.pathname === "/debug/graph") {
+    if (!DEBUG_KEY) return send(res, 404, "not found");
+    if (url.searchParams.get("key") !== DEBUG_KEY) return send(res, 403, "forbidden");
+    if (!WA.token) return send(res, 500, JSON.stringify({ error: "WHATSAPP_TOKEN not set" }), MIME[".json"]);
+
+    const call = async (path, fields, extra) => {
+      const params = new URLSearchParams();
+      if (fields) params.set("fields", fields);
+      for (const [k, v] of Object.entries(extra || {})) params.set(k, v);
+      const qs = params.toString();
+      const url2 = `https://graph.facebook.com/${WA.version}/${path}${qs ? "?" + qs : ""}`;
+      try {
+        const r = await fetch(url2, { headers: { Authorization: `Bearer ${WA.token}` }, signal: AbortSignal.timeout(20000) });
+        const text = await r.text();
+        let body;
+        try { body = JSON.parse(text); } catch (e) { body = text.slice(0, 500); }
+        return { call: `GET /${path}${qs ? "?" + qs : ""}`, status: r.status, ok: r.ok, body };
+      } catch (err) {
+        return { call: `GET /${path}`, status: 0, ok: false, body: { error: err.message } };
+      }
+    };
+
+    const subscribed = await call(`${WA.wabaId}/subscribed_apps`);
+    const phone = await call(WA.phoneId, "display_phone_number,verified_name,status,quality_rating,platform_type,code_verification_status");
+    const wabaNumbers = await call(`${WA.wabaId}/phone_numbers`, "display_phone_number,verified_name,status,quality_rating,platform_type");
+    const me = await call("me", "id,name");
+    const tokenInfo = await call("debug_token", null, { input_token: WA.token });
+
+    const reading = [];
+    const apps = subscribed.body && Array.isArray(subscribed.body.data) ? subscribed.body.data : null;
+    if (apps && apps.length === 0) {
+      reading.push("WABA مش مشترك مع أي تطبيق (subscribed_apps فاضية) — يعني ميتا مش هتبعتلنا أي رسالة. الحل: POST /" + WA.wabaId + "/subscribed_apps بنفس التوكن.");
+    } else if (apps && apps.length > 0) {
+      reading.push("WABA مشترك مع تطبيق/تطبيقات: " + apps.map((a) => a.whatsapp_business_api_data ? (a.whatsapp_business_api_data.name || a.whatsapp_business_api_data.id) : JSON.stringify(a)).join(", "));
+    } else {
+      reading.push("مش قادر أقرأ subscribed_apps — شوف الرد الخام (غالبًا التوكن مالوش صلاحية whatsapp_business_management).");
+    }
+    if (phone.ok && phone.body) reading.push("الرقم " + (phone.body.display_phone_number || "?") + " حالته: " + (phone.body.status || "?") + " / " + (phone.body.platform_type || "?") + " / verified_name: " + (phone.body.verified_name || "?"));
+    else reading.push("قراءة بيانات الرقم فشلت — شوف الرد الخام.");
+    if (tokenInfo.ok) reading.push("التوكن مقروء: app_id=" + (tokenInfo.body.data ? tokenInfo.body.data.app_id : "?") + " expires_at=" + (tokenInfo.body.data ? tokenInfo.body.data.expires_at : "?"));
+    else reading.push("debug_token محتاج app access token (app_id|app_secret) — الرد الخام موجود تحت، وده متوقع مع توكن واتساب.");
+
+    return send(res, 200, JSON.stringify({
+      now: new Date().toISOString(),
+      waba_id: WA.wabaId,
+      phone_number_id: WA.phoneId,
+      reading,
+      raw: { subscribed_apps: subscribed, phone_number: phone, waba_phone_numbers: wabaNumbers, me, debug_token: tokenInfo },
+    }, null, 2), MIME[".json"]);
+  }
 
   if (url.pathname === "/debug/last") {
     if (!DEBUG_KEY) return send(res, 404, "not found");
