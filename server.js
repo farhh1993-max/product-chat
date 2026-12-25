@@ -81,6 +81,17 @@ function priceLine(f) {
   return money(f, p.price);
 }
 
+// مطابقة كلمة كاملة — عشان "المنتج" ما تتطابقش مع "الم" (ألم)
+function hasWord(text, word) {
+  if (!word) return false;
+  const w = String(word).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  try {
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${w}([^\\p{L}\\p{N}]|$)`, "u").test(text);
+  } catch (e) {
+    return String(text).includes(word);
+  }
+}
+
 function ruleAnswer(text, f) {
   const t = normalizeDigits(String(text || ""));
   const d = f.delivery || {};
@@ -89,7 +100,7 @@ function ruleAnswer(text, f) {
   // اعتراضات مكتوبة في الملف أولاً
   for (const o of f.objections || []) {
     const keys = [o.q, ...(o.keywords || [])].filter(Boolean);
-    if (keys.some((k) => k && t.includes(normalizeDigits(k)))) return o.a;
+    if (keys.some((k) => k && (hasWord(t, normalizeDigits(k)) || (normalizeDigits(k).length > 6 && t.includes(normalizeDigits(k)))))) return o.a;
   }
 
   if (/كويت|مارات|قطر|بحرين|عمان|مصر|ردن|خارج السعودية/.test(t)) {
@@ -150,13 +161,32 @@ function ruleAnswer(text, f) {
   return null;
 }
 
+
+// ---------- الرد البديل (لما المعلومة مش في الملف) ----------
+let lastFallbackIdx = -1;
+function fallbackReply(f) {
+  const list = (f.fallbacks && f.fallbacks.length) ? f.fallbacks : [
+    "سؤالك في محله، بس هذي المعلومة ما عندي إياها بالضبط. أوصلك بالمسؤول على الواتساب يجاوبك فيها.",
+  ];
+  let idx = Math.floor(Math.random() * list.length);
+  if (list.length > 1 && idx === lastFallbackIdx) idx = (idx + 1) % list.length;
+  lastFallbackIdx = idx;
+  const base = list[idx];
+  const topics = (f.answerable_topics || []).slice(0, 5);
+  if (!topics.length) return base;
+  const last = topics.pop();
+  const listText = topics.length ? `${topics.join("، ")} و${last}` : last;
+  return `${base}\n\nاللي أقدر أساعدك فيه على طول: ${listText}.`;
+}
+
 // ---------- البرومبت ----------
 function buildSystemPrompt(f) {
   return `أنت موظف خدمة عملاء لمتجر سعودي. ترد على العميل بالعربي السعودي البسيط والودود، بجُمل قصيرة.
 
 قواعد صارمة لا تُخترق:
-1. كل معلومة عن المنتج والسعر والتوصيل والدفع والاسترجاع لازم تكون من "بيانات المتجر" تحت. لو المعلومة مش موجودة، قل بصراحة: "ما عندي هالمعلومة، أوصلك بالمسؤول على الواتساب" — ولا تخترع.
-2. ممنوع تماماً تخترع سعر أو خصم أو مدة توصيل أو تاريخ وصول أو سياسة استرجاع أو ضمان. ممنوع تقول رقم مش موجود في البيانات.
+1. كل معلومة عن المنتج أو المتجر أو السعر أو التوصيل أو الدفع أو الاسترجاع لازم تكون حرفياً من "بيانات المتجر" تحت. ممنوع تجاوب من معرفتك العامة عن المتجر (عنوان، فروع، سجل تجاري، طرق دفع، ماركة، منشأ، ضمان) — لو مش مكتوبة في البيانات فهي غير متاحة.
+2. لو الجواب مش موجود في البيانات، ما تحاول تخمّن وما تكتب أي جملة اعتذار من عندك. اكتب فقط وبالضبط: [[UNKNOWN]] ولا أي كلمة ثانية. النظام بيحوّل العميل للمسؤول بنفسه.
+2ب. ممنوع تماماً تخترع سعر أو خصم أو مدة توصيل أو تاريخ وصول أو سياسة استرجاع أو ضمان، وممنوع تكتب أي رقم مش موجود في البيانات.
 3. ممنوع توعد بشيء غير مكتوب (هدية، خصم إضافي، توصيل نفس اليوم، ضمان سنة).
 4. لا تطلب من العميل بيانات دفع أو بطاقة. الدفع عند الاستلام أو تحويل للمسؤول فقط.
 5. لو العميل يبي يطلب أو يبي يكلم بني آدم، قول له: "تمام، أحولك للمسؤول على الواتساب" — النظام بيعرض له زر الواتساب تلقائياً.
@@ -254,8 +284,26 @@ function summaryFor(f, messages) {
   return `طلب/استفسار عن: ${name}\nالسعر: ${priceLine(f)}\n\nآخر الرسائل:\n${lines}`;
 }
 
+// ---------- منع تكرار نفس الطلب ----------
+const recentRequests = new Map(); // client_msg_id -> {at, response}
+function cachedResponse(id) {
+  if (!id) return null;
+  const now = Date.now();
+  if (recentRequests.size > 500) {
+    for (const [k, v] of recentRequests) if (now - v.at > 10 * 60 * 1000) recentRequests.delete(k);
+  }
+  const hit = recentRequests.get(id);
+  return hit ? hit.response : null;
+}
+function rememberResponse(id, response) {
+  if (id) recentRequests.set(id, { at: Date.now(), response });
+}
+
 // ---------- الرد الأساسي ----------
 async function handleChat(body) {
+  const clientId = body && body.client_msg_id ? String(body.client_msg_id).slice(0, 100) : "";
+  const cached = cachedResponse(clientId);
+  if (cached) return cached;
   const facts = loadFacts();
   const messages = (body.messages || [])
     .filter((m) => m && (m.role === "user" || m.role === "assistant") && m.content)
@@ -279,7 +327,10 @@ async function handleChat(body) {
   if (needsModel) {
     try {
       const modelReply = await askModel(messages, buildSystemPrompt(facts));
-      if (modelReply) {
+      if (modelReply && /\[\[UNKNOWN\]\]/.test(modelReply)) {
+        reply = fallbackReply(facts);
+        source = "model-unknown";
+      } else if (modelReply) {
         const bad = ungroundedNumbers(modelReply, facts);
         if (bad.length === 0) {
           reply = modelReply;
@@ -298,14 +349,14 @@ async function handleChat(body) {
             reply = fix;
             source = "model-retry";
           } else {
-            reply = ruled || "ما عندي هالمعلومة بالضبط، خلني أوصلك بالمسؤول على الواتساب يجاوبك بدقة.";
+            reply = ruled || fallbackReply(facts);
             source = "guard-fallback";
           }
         }
       }
     } catch (err) {
       console.error("model error:", err.message);
-      reply = ruled || "في مشكلة مؤقتة عندي. أوصلك بالمسؤول على الواتساب يرد عليك على طول.";
+      reply = ruled || fallbackReply(facts);
       source = "error-fallback";
     }
   }
@@ -313,14 +364,14 @@ async function handleChat(body) {
   if (wantsOrder) reply = orderReply;
   else if (wantsHuman && (!reply || source !== "model")) reply = humanReply;
   if (!reply) {
-    reply = "ما فهمت سؤالك بالضبط. تحب أسألك عن السعر، التوصيل، الدفع عند الاستلام، أو الاسترجاع؟";
+    reply = fallbackReply(facts);
   }
 
   const handoverNeeded = wantsHuman || wantsOrder || source === "guard-fallback" || source === "error-fallback";
   const summary = summaryFor(facts, messages);
   const wa = waLink(facts, summary);
 
-  return {
+  const result = {
     reply,
     source,
     handover: {
@@ -330,6 +381,8 @@ async function handleChat(body) {
       label: wantsOrder ? "أكمل الطلب على واتساب" : "كلم المسؤول على واتساب",
     },
   };
+  rememberResponse(clientId, result);
+  return result;
 }
 
 // ---------- واتساب (Cloud API) ----------
