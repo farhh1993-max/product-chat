@@ -658,6 +658,15 @@ const server = http.createServer(async (req, res) => {
       let out;
       if (action === "list") {
         out = await gget(`${WA.wabaId}/phone_numbers`, { fields: "id,display_phone_number,verified_name,status,quality_rating,platform_type,code_verification_status" });
+      } else if (action === "wabas") {
+        const assigned = await gget("me/assigned_whatsapp_business_accounts", { fields: "id,name,account_review_status,ownership_type" });
+        const biz = await gget("me/businesses", { fields: "id,name,verification_status" });
+        const wabaInfo = await gget(WA.wabaId, { fields: "id,name,account_review_status,ownership_type,message_template_namespace,currency" });
+        const bizId = (biz.body && Array.isArray(biz.body.data) && biz.body.data[0]) ? biz.body.data[0].id : null;
+        let owned = null;
+        if (bizId) owned = await gget(`${bizId}/owned_whatsapp_business_accounts`, { fields: "id,name,account_review_status" });
+        console.log("[wa] wabas probe", assigned.status, biz.status);
+        return send(res, 200, JSON.stringify({ action, assigned, businesses: biz, waba: wabaInfo, owned }, null, 2), MIME[".json"]);
       } else if (action === "add") {
         out = await gpost(`${WA.wabaId}/phone_numbers`, {
           cc: url.searchParams.get("cc") || "20",
