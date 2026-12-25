@@ -649,7 +649,6 @@ const server = http.createServer(async (req, res) => {
     const phone = await call(WA.phoneId, "display_phone_number,verified_name,status,quality_rating,platform_type,code_verification_status");
     const wabaNumbers = await call(`${WA.wabaId}/phone_numbers`, "display_phone_number,verified_name,status,quality_rating,platform_type");
     const me = await call("me", "id,name");
-    const tokenInfo = await call("debug_token", null, { input_token: WA.token });
 
     const reading = [];
     const apps = subscribed.body && Array.isArray(subscribed.body.data) ? subscribed.body.data : null;
@@ -662,15 +661,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (phone.ok && phone.body) reading.push("الرقم " + (phone.body.display_phone_number || "?") + " حالته: " + (phone.body.status || "?") + " / " + (phone.body.platform_type || "?") + " / verified_name: " + (phone.body.verified_name || "?"));
     else reading.push("قراءة بيانات الرقم فشلت — شوف الرد الخام.");
-    if (tokenInfo.ok) reading.push("التوكن مقروء: app_id=" + (tokenInfo.body.data ? tokenInfo.body.data.app_id : "?") + " expires_at=" + (tokenInfo.body.data ? tokenInfo.body.data.expires_at : "?"));
-    else reading.push("debug_token محتاج app access token (app_id|app_secret) — الرد الخام موجود تحت، وده متوقع مع توكن واتساب.");
+    reading.push("لو أي قراءة رجعت 190 / 463 يبقى التوكن منتهي — لازم توكن جديد (والأفضل System User token بدون انتهاء).");
 
     return send(res, 200, JSON.stringify({
       now: new Date().toISOString(),
       waba_id: WA.wabaId,
       phone_number_id: WA.phoneId,
       reading,
-      raw: { subscribed_apps: subscribed, phone_number: phone, waba_phone_numbers: wabaNumbers, me, debug_token: tokenInfo },
+      raw: { subscribed_apps: subscribed, phone_number: phone, waba_phone_numbers: wabaNumbers, me },
     }, null, 2), MIME[".json"]);
   }
 
