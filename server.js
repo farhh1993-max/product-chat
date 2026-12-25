@@ -631,6 +631,7 @@ const server = http.createServer(async (req, res) => {
     if (url.searchParams.get("key") !== DEBUG_KEY) return send(res, 403, "forbidden");
     if (!WA.token) return send(res, 500, JSON.stringify({ error: "WHATSAPP_TOKEN not set" }), MIME[".json"]);
     const action = url.searchParams.get("action") || "";
+    const wabaSel = url.searchParams.get("waba") || WA.wabaId;
     const gpost = async (path, form) => {
       const r = await fetch(`https://graph.facebook.com/${WA.version}/${path}`, {
         method: "POST",
@@ -657,18 +658,26 @@ const server = http.createServer(async (req, res) => {
     try {
       let out;
       if (action === "list") {
-        out = await gget(`${WA.wabaId}/phone_numbers`, { fields: "id,display_phone_number,verified_name,status,quality_rating,platform_type,code_verification_status" });
+        out = await gget(`${wabaSel}/phone_numbers`, { fields: "id,display_phone_number,verified_name,status,quality_rating,platform_type,code_verification_status" });
+      } else if (action === "get") {
+        const id = url.searchParams.get("id") || "";
+        out = await gget(id, { fields: "id,display_phone_number,verified_name,status,code_verification_status,quality_rating,platform_type,name_status" });
+      } else if (action === "register") {
+        const id = url.searchParams.get("id") || "";
+        const pin = process.env.WHATSAPP_PIN || "";
+        if (!pin) return send(res, 400, JSON.stringify({ error: "WHATSAPP_PIN not set" }), MIME[".json"]);
+        out = await gpost(`${id}/register`, { messaging_product: "whatsapp", pin });
       } else if (action === "wabas") {
         const assigned = await gget("me/assigned_whatsapp_business_accounts", { fields: "id,name,account_review_status,ownership_type" });
         const biz = await gget("me/businesses", { fields: "id,name,verification_status" });
-        const wabaInfo = await gget(WA.wabaId, { fields: "id,name,account_review_status,ownership_type,message_template_namespace,currency" });
+        const wabaInfo = await gget(wabaSel, { fields: "id,name,account_review_status,ownership_type,message_template_namespace,currency" });
         const bizId = (biz.body && Array.isArray(biz.body.data) && biz.body.data[0]) ? biz.body.data[0].id : null;
         let owned = null;
         if (bizId) owned = await gget(`${bizId}/owned_whatsapp_business_accounts`, { fields: "id,name,account_review_status" });
         console.log("[wa] wabas probe", assigned.status, biz.status);
         return send(res, 200, JSON.stringify({ action, assigned, businesses: biz, waba: wabaInfo, owned }, null, 2), MIME[".json"]);
       } else if (action === "add") {
-        out = await gpost(`${WA.wabaId}/phone_numbers`, {
+        out = await gpost(`${wabaSel}/phone_numbers`, {
           cc: url.searchParams.get("cc") || "20",
           phone_number: url.searchParams.get("phone_number") || "",
           verified_name: url.searchParams.get("verified_name") || "Rajab Store",
