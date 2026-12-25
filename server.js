@@ -624,6 +624,63 @@ const server = http.createServer(async (req, res) => {
 
 
 
+
+  // عمليات رقم الواتساب — POST فقط، بمفتاح، وبأكشن محدد
+  if (url.pathname === "/debug/phone" && req.method === "POST") {
+    if (!DEBUG_KEY) return send(res, 404, "not found");
+    if (url.searchParams.get("key") !== DEBUG_KEY) return send(res, 403, "forbidden");
+    if (!WA.token) return send(res, 500, JSON.stringify({ error: "WHATSAPP_TOKEN not set" }), MIME[".json"]);
+    const action = url.searchParams.get("action") || "";
+    const gpost = async (path, form) => {
+      const r = await fetch(`https://graph.facebook.com/${WA.version}/${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${WA.token}`, "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(form || {}).toString(),
+        signal: AbortSignal.timeout(25000),
+      });
+      const text = await r.text();
+      let body;
+      try { body = JSON.parse(text); } catch (e) { body = text.slice(0, 500); }
+      return { status: r.status, ok: r.ok, body };
+    };
+    const gget = async (path, params) => {
+      const qs = new URLSearchParams(params || {}).toString();
+      const r = await fetch(`https://graph.facebook.com/${WA.version}/${path}${qs ? "?" + qs : ""}`, {
+        headers: { Authorization: `Bearer ${WA.token}` },
+        signal: AbortSignal.timeout(25000),
+      });
+      const text = await r.text();
+      let body;
+      try { body = JSON.parse(text); } catch (e) { body = text.slice(0, 500); }
+      return { status: r.status, ok: r.ok, body };
+    };
+    try {
+      let out;
+      if (action === "list") {
+        out = await gget(`${WA.wabaId}/phone_numbers`, { fields: "id,display_phone_number,verified_name,status,quality_rating,platform_type,code_verification_status" });
+      } else if (action === "add") {
+        out = await gpost(`${WA.wabaId}/phone_numbers`, {
+          cc: url.searchParams.get("cc") || "20",
+          phone_number: url.searchParams.get("phone_number") || "",
+          verified_name: url.searchParams.get("verified_name") || "Rajab Store",
+        });
+      } else if (action === "request_code") {
+        const id = url.searchParams.get("id") || "";
+        const method = url.searchParams.get("method") || "SMS";
+        out = await gpost(`${id}/request_code`, { code_method: method, language: url.searchParams.get("language") || "ar" });
+      } else if (action === "verify_code") {
+        const id = url.searchParams.get("id") || "";
+        out = await gpost(`${id}/verify_code`, { code: url.searchParams.get("code") || "" });
+      } else {
+        return send(res, 400, JSON.stringify({ error: "unknown action" }), MIME[".json"]);
+      }
+      console.log("[wa] phone", action, out.status, JSON.stringify(out.body).slice(0, 300));
+      return send(res, 200, JSON.stringify({ action, ...out }, null, 2), MIME[".json"]);
+    } catch (err) {
+      return send(res, 500, JSON.stringify({ error: err.message }), MIME[".json"]);
+    }
+  }
+
   // تفعيل اشتراك التطبيق في الـWABA — POST فقط، بمفتاح، وبكلمة تأكيد. مش بيتنفذ من غير موافقة صريحة.
   if (url.pathname === "/debug/subscribe-app" && req.method === "POST") {
     if (!DEBUG_KEY) return send(res, 404, "not found");
