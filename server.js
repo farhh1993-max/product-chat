@@ -623,6 +623,27 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/healthz") return send(res, 200, "ok");
 
 
+
+  // تفعيل اشتراك التطبيق في الـWABA — POST فقط، بمفتاح، وبكلمة تأكيد. مش بيتنفذ من غير موافقة صريحة.
+  if (url.pathname === "/debug/subscribe-app" && req.method === "POST") {
+    if (!DEBUG_KEY) return send(res, 404, "not found");
+    if (url.searchParams.get("key") !== DEBUG_KEY) return send(res, 403, "forbidden");
+    if (url.searchParams.get("confirm") !== "yes") return send(res, 400, "need confirm=yes");
+    if (!WA.token) return send(res, 500, JSON.stringify({ error: "WHATSAPP_TOKEN not set" }), MIME[".json"]);
+    try {
+      const r = await fetch(`https://graph.facebook.com/${WA.version}/${WA.wabaId}/subscribed_apps`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${WA.token}` },
+        signal: AbortSignal.timeout(20000),
+      });
+      const body = await r.text();
+      console.log("[wa] subscribe-app", r.status, body.slice(0, 300));
+      return send(res, 200, JSON.stringify({ status: r.status, ok: r.ok, body: (() => { try { return JSON.parse(body); } catch (e) { return body.slice(0, 500); } })() }, null, 2), MIME[".json"]);
+    } catch (err) {
+      return send(res, 500, JSON.stringify({ error: err.message }), MIME[".json"]);
+    }
+  }
+
   if (url.pathname === "/debug/graph") {
     if (!DEBUG_KEY) return send(res, 404, "not found");
     if (url.searchParams.get("key") !== DEBUG_KEY) return send(res, 403, "forbidden");
