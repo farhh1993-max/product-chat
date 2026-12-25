@@ -21,8 +21,10 @@ function loadFacts() {
 }
 
 function factsText(f) {
-  // نص مسطح يستخدم في البرومبت وفي فحص الأرقام
-  return JSON.stringify(f, null, 1);
+  // نص مسطح يستخدم في البرومبت وفي فحص الأرقام — بدون المفاتيح الإرشادية (_...)
+  const clean = {};
+  for (const k of Object.keys(f)) if (!k.startsWith("_")) clean[k] = f[k];
+  return JSON.stringify(clean, null, 1);
 }
 
 // ---------- أدوات نصية ----------
@@ -66,21 +68,6 @@ function hasAny(text, list) {
 }
 
 // ---------- ردود مبنية على الملف مباشرة (تشتغل حتى لو مفيش مفتاح AI) ----------
-function money(f, n) {
-  const cur = (f.store && f.store.currency) || "ر.س";
-  return `${n} ${cur}`;
-}
-
-function priceLine(f) {
-  const p = f.product || {};
-  if (Array.isArray(p.variants) && p.variants.length) {
-    return p.variants
-      .map((v) => `${v.name}: ${money(f, v.price)}`)
-      .join(" · ");
-  }
-  return money(f, p.price);
-}
-
 // مطابقة كلمة كاملة — عشان "المنتج" ما تتطابقش مع "الم" (ألم)
 function hasWord(text, word) {
   if (!word) return false;
@@ -92,10 +79,42 @@ function hasWord(text, word) {
   }
 }
 
+function money(f, n) {
+  const cur = (f.store && f.store.currency) || "ج.م";
+  return `${n} ${cur}`;
+}
+
+function allProducts(f) {
+  if (Array.isArray(f.products) && f.products.length) return f.products;
+  return f.product ? [f.product] : [];
+}
+
+function findProduct(f, t) {
+  for (const p of allProducts(f)) {
+    const names = [p.name, p.id, ...(p.keywords || [])].filter(Boolean);
+    if (names.some((n) => t.includes(normalizeDigits(String(n))))) return p;
+  }
+  return null;
+}
+
+function priceLine(f, prod) {
+  if (prod) return money(f, prod.price);
+  return allProducts(f).map((p) => `${p.name}: ${money(f, p.price)}`).join(" · ");
+}
+
+function productInfoLine(f, p) {
+  let s = `${p.name} — ${money(f, p.price)}. ${p.short || ""}`.trim();
+  if (p.long && p.long !== p.short) s += ` ${p.long}`;
+  if (Array.isArray(p.benefits) && p.benefits.length) s += ` المميزات: ${p.benefits.join("، ")}.`;
+  return s;
+}
+
 function ruleAnswer(text, f) {
   const t = normalizeDigits(String(text || ""));
   const d = f.delivery || {};
+  const pay = f.payment || {};
   const r = f.returns || {};
+  const prod = findProduct(f, t);
 
   // اعتراضات مكتوبة في الملف أولاً
   for (const o of f.objections || []) {
@@ -103,64 +122,65 @@ function ruleAnswer(text, f) {
     if (keys.some((k) => k && (hasWord(t, normalizeDigits(k)) || (normalizeDigits(k).length > 6 && t.includes(normalizeDigits(k)))))) return o.a;
   }
 
-  if (/كويت|مارات|قطر|بحرين|عمان|مصر|ردن|خارج السعودية/.test(t)) {
-    return "نوصل داخل السعودية فقط حالياً، وما أقدر أأكد لك شحن خارجها. لو عندك عنوان داخل السعودية أقدر أساعدك.";
+  // خارج مصر
+  if (/سعودي|كويت|مارات|قطر|بحرين|عمان|أردن|اردن|خارج مصر/.test(t)) {
+    return `${d.coverage || "بنشحن لكل محافظات مصر"} بس، وما أقدرش أأكد شحن خارج مصر.`;
   }
 
-  const askPrice = /بكم|كم سعر|كم حق|السعر|الثمن|price|كام حق|كم قيمتها/i.test(t);
-  const askDelivery = /توصيل|يوصل|كم يوم|الشحن|متى يوصل|التسليم|delivery|توصلون|تشمل|يوصلني|يوصلها/i.test(t);
+  // الأصلي / التقليد — من كلام المتجر نفسه
+  if (/أصلي|اصلي|original|مقلد|تقليد|ماركة|براند/.test(t)) {
+    if (prod && /مش الأصل|نفس الاتجاه/.test(prod.long || "")) {
+      return `${prod.name} ${prod.long}`;
+    }
+    if (prod) return `${prod.name}: ${prod.long || prod.short}`;
+    return "كل عطر مكتوب في صفحته مصدره ووصفه بالتفصيل. تحب أسألك عن عطر معين؟";
+  }
 
-  if (askDelivery) {
-    let s = `التوصيل ${d.ksa_days || "—"}.`;
-    if (d.ksa_cost === 0) s += " التوصيل مجاني.";
-    else s += ` تكلفة التوصيل ${money(f, d.ksa_cost)}${d.free_over ? `، ومجاني للطلبات فوق ${money(f, d.free_over)}` : ""}.`;
-    if (d.cities) s += ` ${d.cities}.`;
-    if (askPrice) s += ` وسعرها ${money(f, (f.product || {}).price)}.`;
+  // مدة التوصيل — مش مكتوبة في بيانات المتجر
+  if (/كام يوم|مدة التوصيل|مدة الشحن|يوصل امتى|يوصل إمتى|امتى يوصل|إمتى يوصل|متى يوصل|تستغرق/.test(t)) {
+    return null; // مش موجودة في الملف — نسيبها للرد البديل
+  }
+
+  // الشحن
+  if (/شحن|توصيل|يوصل|مصاريف|بيتحسب/.test(t)) {
+    let s = `الشحن للقاهرة والجيزة ${money(f, d.cairo_giza)}، وباقي المحافظات ${money(f, d.other_governorates)}.`;
+    if (d.note) s += ` ${d.note}`;
     return s;
   }
 
+  // الدفع
+  if (/دفع|أدفع|ادفع|فودافون|انستاباي|إنستاباي|instapay|كاش عند الاستلام|عند الاستلام/.test(t)) {
+    let s = `الدفع ${(pay.methods || []).join(" أو ")}.`;
+    if (pay.policy) s += ` ${pay.policy}`;
+    if (pay.cod === false) s += " مفيش دفع عند الاستلام.";
+    return s;
+  }
+
+  // الاستبدال
+  if (/استبدال|استرجاع|ارجاع|إرجاع|أرجع|تبديل|تالف|مختلف|refund|return/.test(t)) {
+    return r.policy || null;
+  }
+
+  // تفاصيل منتج معيّن
+  if (prod && /ريحة|رايحة|مقاس|حجم|مميزات|عن المنتج|ازاي|إيه|ايه|وصف|تفاصيل|كام مل/.test(t)) {
+    return productInfoLine(f, prod);
+  }
+
+  const askPrice = /بكام|بكم|كم سعر|السعر|الثمن|price|كام\b|بكام/.test(t);
   if (askPrice) {
-    const p = f.product || {};
-    let s = `السعر: ${priceLine(f)}.`;
-    if (p.old_price) s += ` قبل الخصم كان ${money(f, p.old_price)}.`;
-    s += " السعر شامل الضريبة.";
-    return s;
-  }
-  if (/دفع عند الاستلام|كاش|الاستلام|cod|أدفع|ادفع|الدفع/i.test(t)) {
-    if (d.cod) {
-      let s = "الدفع عند الاستلام متاح.";
-      if (d.cod_fee) s += ` فيه رسوم ${money(f, d.cod_fee)} على خدمة الدفع عند الاستلام.`;
-      s += " تدفع للمندوب لما يوصلك.";
+    if (prod) {
+      let s = `${prod.name}: ${money(f, prod.price)}.`;
+      if (prod.compare_price) s += ` قبل الخصم ${money(f, prod.compare_price)}.`;
       return s;
     }
-    return "الدفع عند الاستلام غير متاح حالياً. الدفع أونلاين فقط.";
+    return `الأسعار: ${priceLine(f)}.`;
   }
-  if (/استرجاع|ارجاع|إرجاع|أرجع|تبديل|استبدال|refund|return/i.test(t)) {
-    let s = `الاسترجاع خلال ${r.days || "—"}.`;
-    if (r.conditions) s += ` الشروط: ${r.conditions}.`;
-    if (r.who_pays) s += ` ${r.who_pays}.`;
-    return s;
-  }
-  if (/يعالج|تعالج|علاج|ديسك|إصابة|اصابة|مريض|دكتور|طبيب|يشفي/i.test(t)) {
-    const nf = (f.product && f.product.not_for) || [];
-    let s = "المنتج للدعم والوضعية، وليس علاجاً طبياً.";
-    if (nf.length) s += ` ${nf.join(" ")}.`;
-    return s;
-  }
-  if (/ينفع|تنفع|يفيد|يفيدني|مناسب|تناسبني|يستاهل|أستفيد|استفيد/i.test(t)) {
-    const w = (f.product && f.product.who_its_for) || [];
-    if (w.length) return `يناسب ${w.join("، ")}. وإذا عندك حالة طبية، استشر طبيبك أولاً.`;
-    return "أقدر أفيدك أكثر لو قلت لي استخدامك بالضبط.";
-  }
-  if (/مقاس|قياس|size|كبير|صغير/i.test(t)) {
-    const p = f.product || {};
-    if (Array.isArray(p.sizes) && p.sizes.length) return `المقاسات المتاحة: ${p.sizes.join("، ")}.`;
-    if (Array.isArray(p.variants) && p.variants.length) return `الأشكال المتاحة: ${p.variants.map((v) => v.name).join("، ")}.`;
-    return "المنتج مقاس واحد يناسب الاستخدام العادي. لو تحب أتأكد لك من التفاصيل، أكلم لك المسؤول على الواتساب.";
-  }
+
+  // لو سأل عن منتج بالاسم من غير سؤال واضح
+  if (prod) return productInfoLine(f, prod);
+
   return null;
 }
-
 
 // ---------- الرد البديل (لما المعلومة مش في الملف) ----------
 let lastFallbackIdx = -1;
@@ -188,6 +208,7 @@ function buildSystemPrompt(f) {
 2. لو الجواب مش موجود في البيانات، ما تحاول تخمّن وما تكتب أي جملة اعتذار من عندك. اكتب فقط وبالضبط: [[UNKNOWN]] ولا أي كلمة ثانية. النظام بيحوّل العميل للمسؤول بنفسه.
 2ب. ممنوع تماماً تخترع سعر أو خصم أو مدة توصيل أو تاريخ وصول أو سياسة استرجاع أو ضمان، وممنوع تكتب أي رقم مش موجود في البيانات.
 3. ممنوع توعد بشيء غير مكتوب (هدية، خصم إضافي، توصيل نفس اليوم، ضمان سنة).
+3ب. المتجر فيه أكتر من منتج. لو العميل ذكر منتج بالاسم، جاوب من بيانات المنتج ده بس. لو ما ذكرش منتج وسأل عن السعر، اذكر أسعار المنتجات اللي في البيانات.
 4. لا تطلب من العميل بيانات دفع أو بطاقة. الدفع عند الاستلام أو تحويل للمسؤول فقط.
 5. لو العميل يبي يطلب أو يبي يكلم بني آدم، قول له: "تمام، أحولك للمسؤول على الواتساب" — النظام بيعرض له زر الواتساب تلقائياً.
 6. لو سأل عن المقارنة بمنتج ثاني أو متجر ثاني، استخدم الردود الجاهزة في "اعتراضات" ولو مالقيت، اذكر مزايا المنتج من البيانات فقط بدون ذكر أسماء منافسين أو أسعارهم.
@@ -280,7 +301,7 @@ function summaryFor(f, messages) {
     .slice(-6)
     .map((m) => `${m.role === "user" ? "العميل" : "البوت"}: ${String(m.content).replace(/\s+/g, " ").slice(0, 160)}`)
     .join("\n");
-  const name = (f.product && f.product.name) || "المنتج";
+  const name = allProducts(f).map((x) => x.name).join(" / ") || "المنتج";
   return `طلب/استفسار عن: ${name}\nالسعر: ${priceLine(f)}\n\nآخر الرسائل:\n${lines}`;
 }
 
@@ -323,7 +344,8 @@ async function handleChat(body) {
   if (ruled) reply = ruled;
 
   // لو مفيش رد قاعدة واضح، أو السؤال مفتوح، نجرب الموديل
-  const needsModel = !ruled || /هل|ينفع|يفيد|كيف|ازاي|إزاي|ليش|لماذا|وش|ايش|أيش|ايه|إيه|فرق|أفضل|افضل|يناسبني|تستاهل|مضمون/.test(normalizeDigits(userText));
+  // القواعد بتحسم الأسعار والشحن والدفع والاستبدال وتفاصيل المنتج — الموديل للأ سئلة المفتوحة بس
+  const needsModel = !ruled;
   if (needsModel) {
     try {
       const modelReply = await askModel(messages, buildSystemPrompt(facts));
@@ -481,7 +503,7 @@ async function replyForWhatsApp(from, text) {
   if (out.handover && out.handover.needed) {
     const facts = loadFacts();
     const human = String(WA.humanNumber || (facts.store && facts.store.whatsapp) || "").replace(/[^\d]/g, "");
-    const product = (facts.product && facts.product.name) || "المنتج";
+    const product = allProducts(facts).map((x) => x.name).join(" / ") || "المنتج";
     const shortText = `طلب: ${product}\nآخر رسالة: ${String(text).slice(0, 120)}`;
     const link = human ? `https://wa.me/${human}?text=${encodeURIComponent(shortText)}` : out.handover.wa_link;
     body += `\n\nللمتابعة مع المسؤول مباشرة: ${link}`;
