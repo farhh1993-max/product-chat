@@ -408,6 +408,23 @@ async function handleChat(body) {
   return result;
 }
 
+
+// ---------- سجل تشخيصي (آخر 20 ضربة ويب هوك) ----------
+const DEBUG_KEY = process.env.DEBUG_KEY || "";
+const DIAG_MAX = 20;
+const diag = { hits: [], counters: { webhook_posts: 0, messages_seen: 0, skipped_duplicate: 0, skipped_type: 0, replies_sent: 0, send_failed: 0 } };
+
+function maskPhone(x) {
+  const d = String(x || "").replace(/[^\d]/g, "");
+  if (d.length <= 4) return "***";
+  return d.slice(0, 3) + "***" + d.slice(-3);
+}
+
+function diagAdd(entry) {
+  diag.hits.unshift(entry);
+  if (diag.hits.length > DIAG_MAX) diag.hits.length = DIAG_MAX;
+}
+
 // ---------- واتساب (Cloud API) ----------
 const WA = {
   token: process.env.WHATSAPP_TOKEN || "",
@@ -438,15 +455,21 @@ function convoFor(from) {
 }
 
 // منع التكرار: Meta تعيد إرسال نفس الرسالة لو ما ردّينا بسرعة
-const seenIds = new Map();
+const seenIds = new Map(); // id -> {at, status: "processing" | "sent" | "failed"}
 function alreadySeen(id) {
   const now = Date.now();
   if (seenIds.size > 800) {
-    for (const [k, t] of seenIds) if (now - t > 6 * 3600 * 1000) seenIds.delete(k);
+    for (const [k, v] of seenIds) if (now - v.at > 6 * 3600 * 1000) seenIds.delete(k);
   }
-  if (seenIds.has(id)) return true;
-  seenIds.set(id, now);
+  const hit = seenIds.get(id);
+  // لو الرد اتبعت خلاص: نتجاهل. لو لسه بيتعالج أو فشل: نسمح بمحاولة تانية
+  if (hit && hit.status === "sent") return true;
+  if (hit && hit.status === "processing" && now - hit.at < 60000) return true;
+  seenIds.set(id, { at: now, status: "processing" });
   return false;
+}
+function markSeen(id, status) {
+  if (id) seenIds.set(id, { at: Date.now(), status });
 }
 
 function verifySignature(rawBody, header) {
@@ -484,8 +507,17 @@ async function sendWhatsApp(to, text) {
       signal: AbortSignal.timeout(15000),
     });
     const respText = await res.text();
-    if (!res.ok) console.error(`[wa] send ${res.status}: ${respText.slice(0, 400)}`);
-    return { ok: res.ok, status: res.status };
+    if (!res.ok) {
+      console.error(`[wa] send ${res.status}: ${respText.slice(0, 400)}`);
+      let code = null, message = respText.slice(0, 200);
+      try {
+        const j = JSON.parse(respText);
+        code = j.error && j.error.code;
+        message = (j.error && (j.error.message || (j.error.error_data && j.error.error_data.details))) || message;
+      } catch (e) {}
+      return { ok: false, status: res.status, code, message };
+    }
+    return { ok: true, status: res.status };
   } catch (err) {
     console.error("[wa] send error:", err.message);
     return { ok: false, reason: err.message };
@@ -522,12 +554,24 @@ async function handleWebhook(payload, opts = {}) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
       if (Array.isArray(value.statuses) && value.statuses.length) continue; // تقارير التسليم — نتجاهلها
+      const phoneId = (value.metadata && value.metadata.phone_number_id) || null;
       for (const msg of value.messages || []) {
-        if (msg.type !== "text") continue; // نرد على النصوص بس
         const from = String(msg.from || "");
+        diag.counters.messages_seen++;
+        const base = { ts: new Date().toISOString(), from: maskPhone(from), msg_id: msg.id || null, type: msg.type, phone_number_id: phoneId, text: (msg.text && msg.text.body ? String(msg.text.body).slice(0, 120) : null) };
+        if (msg.type !== "text") { // نرد على النصوص بس
+          diag.counters.skipped_type++;
+          diagAdd({ ...base, result: "ignored_non_text" });
+          continue;
+        }
         if (!from) continue;
-        if (businessNumbers.has(from.replace(/[^\d]/g, ""))) continue; // رسائل المتجر نفسه
+        if (businessNumbers.has(from.replace(/[^\d]/g, ""))) { // رسائل المتجر نفسه
+          diagAdd({ ...base, result: "ignored_business_number" });
+          continue;
+        }
         if (msg.id && alreadySeen(msg.id)) {
+          diag.counters.skipped_duplicate++;
+          diagAdd({ ...base, result: "duplicate_skipped" });
           replies.push({ to: from, id: msg.id, skipped: "duplicate" });
           continue;
         }
@@ -535,7 +579,20 @@ async function handleWebhook(payload, opts = {}) {
         if (!text) continue;
         const r = await replyForWhatsApp(from, text);
         replies.push({ to: from, id: msg.id, text: r.text, source: r.source, handover: r.handover });
-        if (!opts.dry) await sendWhatsApp(from, r.text);
+        if (opts.dry) {
+          diagAdd({ ...base, reply: r.text.slice(0, 120), result: "dry_run_no_send" });
+          continue;
+        }
+        const send = await sendWhatsApp(from, r.text);
+        if (send.ok) {
+          diag.counters.replies_sent++;
+          markSeen(msg.id, "sent");
+          diagAdd({ ...base, reply: r.text.slice(0, 120), result: "sent", send });
+        } else {
+          diag.counters.send_failed++;
+          markSeen(msg.id, "failed");
+          diagAdd({ ...base, reply: r.text.slice(0, 120), result: "send_failed", send });
+        }
       }
     }
   }
@@ -563,6 +620,27 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
 
   if (url.pathname === "/healthz") return send(res, 200, "ok");
+
+  if (url.pathname === "/debug/last") {
+    if (!DEBUG_KEY) return send(res, 404, "not found");
+    if (url.searchParams.get("key") !== DEBUG_KEY) return send(res, 403, "forbidden");
+    const facts = (() => { try { return loadFacts(); } catch (e) { return {}; } })();
+    return send(res, 200, JSON.stringify({
+      now: new Date().toISOString(),
+      config: {
+        whatsapp_token: WA.token ? "set" : "MISSING",
+        phone_number_id: WA.phoneId || "MISSING",
+        verify_token: WA.verifyToken ? "set" : "MISSING",
+        app_secret: WA.appSecret ? "set" : "MISSING (التوقيع مش بيتحقق)",
+        dry_run: WA.dryRun,
+        graph_version: WA.version,
+        ai_model: process.env.GEMINI_API_KEY ? MODELS[0] : (process.env.GROQ_API_KEY ? GROQ_MODEL : "rules-only"),
+        products_loaded: allProducts(facts).length,
+      },
+      counters: diag.counters,
+      last_20: diag.hits,
+    }, null, 2), MIME[".json"]);
+  }
 
   if (url.pathname === "/webhook" && req.method === "GET") {
     const mode = url.searchParams.get("hub.mode");
@@ -596,13 +674,27 @@ const server = http.createServer(async (req, res) => {
         return send(res, 400, "bad json");
       }
       const dry = url.searchParams.get("dry") === "1" || req.headers["x-dry-run"] === "1";
-      try {
-        const replies = await handleWebhook(payload, { dry });
-        send(res, 200, JSON.stringify({ ok: true, replies }), MIME[".json"]);
-      } catch (err) {
-        console.error("[wa] webhook error", err.message);
-        send(res, 200, JSON.stringify({ ok: false, error: err.message }), MIME[".json"]);
+      diag.counters.webhook_posts++;
+      diag.counters.last_signature = sig === true ? "verified" : sig === "no-secret" ? "not_configured" : "bad";
+      diag.counters.last_hit_at = new Date().toISOString();
+
+      if (dry) {
+        // اختبار: نرجّع الردود في نفس الرد بدون إرسال
+        try {
+          const replies = await handleWebhook(payload, { dry: true });
+          return send(res, 200, JSON.stringify({ ok: true, replies }), MIME[".json"]);
+        } catch (err) {
+          console.error("[wa] webhook dry error", err.message);
+          return send(res, 200, JSON.stringify({ ok: false, error: err.message }), MIME[".json"]);
+        }
       }
+
+      // ميتا لازم تاخد 200 بسرعة — نرد فورًا ونتعامل مع الرسالة بعدها
+      send(res, 200, JSON.stringify({ ok: true }), MIME[".json"]);
+      handleWebhook(payload, { dry: false }).catch((err) => {
+        console.error("[wa] webhook error", err.message);
+        diagAdd({ ts: new Date().toISOString(), result: "handler_error", error: err.message });
+      });
     });
     return;
   }
