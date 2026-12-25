@@ -32,10 +32,6 @@
   .who b{display:block;font-size:15px}
   .who span{font-size:12px;opacity:.85;display:flex;align-items:center;gap:5px}
   .dot{width:7px;height:7px;border-radius:50%;background:#8ef0a8;display:inline-block}
-  .demo-banner{
-    background:#fef3c7;color:var(--warn);font-size:12px;padding:8px 14px;line-height:1.5;flex:0 0 auto;
-    border-bottom:1px solid #fde68a;
-  }
   .chat{flex:1 1 auto;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;background:#f7f9fa}
   .msg{max-width:85%;padding:10px 13px;border-radius:16px;font-size:14.5px;line-height:1.65;white-space:pre-wrap;word-wrap:break-word}
   .msg.bot{background:var(--bot);color:var(--ink);border-bottom-right-radius:5px;align-self:flex-start}
@@ -74,23 +70,19 @@
     <div class="avatar">💬</div>
     <div class="who">
       <b id="storeName">خدمة العملاء</b>
-      <span><i class="dot"></i> يرد فوراً · 24 ساعة</span>
+      <span><i class="dot"></i> يرد فورًا · في أي وقت</span>
     </div>
   </header>
-
-  <div class="demo-banner" id="demoBanner" hidden>
-    نسخة تجريبية — البيانات من ملف <code>data/product.json</code> ومش بيانات منتج حقيقي.
-  </div>
 
   <main class="chat" id="chat" aria-live="polite"></main>
 
   <div class="chips" id="chips">
-    <button class="chip" data-q="كم السعر؟">السعر</button>
-    <button class="chip" data-q="التوصيل كام يوم وكام؟">التوصيل</button>
-    <button class="chip" data-q="في دفع عند الاستلام؟">الدفع عند الاستلام</button>
-    <button class="chip" data-q="سياسة الاسترجاع؟">الاسترجاع</button>
-    <button class="chip" data-q="ليش أغلى من نون؟">ليش أغلى من نون؟</button>
-    <button class="chip" data-q="أبغى أطلب">أبغى أطلب</button>
+    <button class="chip" data-q="بكام العطور؟">الأسعار</button>
+    <button class="chip" data-q="الشحن كام؟">الشحن</button>
+    <button class="chip" data-q="الدفع إزاي؟">الدفع</button>
+    <button class="chip" data-q="الاستبدال إزاي؟">الاستبدال</button>
+    <button class="chip" data-q="هل العطر أصلي؟">أصلي؟</button>
+    <button class="chip" data-q="عايز أطلب">أطلب</button>
   </div>
 
   <div class="wa-bar" id="waBar">
@@ -197,10 +189,10 @@
   // تحميل اسم المتجر وحالة النسخة التجريبية
   fetch('/api/product').then(r => r.json()).then(f => {
     if (f && f.store && f.store.name) document.getElementById('storeName').textContent = f.store.name;
-    if (f && (f._demo === true)) document.getElementById('demoBanner').hidden = false;
-    const p = (f && f.product && f.product.name) ? f.product.name : '';
-    const greet = p
-      ? 'هلا والله 👋 أنا هنا أجاوبك على أي سؤال عن ' + p + ' — السعر، التوصيل، الدفع عند الاستلام، أو الاسترجاع.'
+    const products = (f && Array.isArray(f.products)) ? f.products.filter(x => x.id !== "any-two") : [];
+    const names = products.map(x => x.name).join(" و");
+    const greet = names
+      ? 'هلا والله 👋 أنا هنا أجاوبك على أي سؤال عن ' + names + ' — السعر، الشحن، الدفع، أو الاستبدال.'
       : 'هلا والله 👋 كيف أقدر أساعدك؟';
     addMsg('bot', greet);
   }).catch(() => {
