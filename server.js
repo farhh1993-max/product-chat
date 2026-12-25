@@ -680,6 +680,8 @@ const server = http.createServer(async (req, res) => {
       now: new Date().toISOString(),
       config: {
         whatsapp_token: WA.token ? "set" : "MISSING",
+        whatsapp_token_fingerprint: WA.token ? crypto.createHash("sha256").update(WA.token).digest("hex").slice(0, 12) : null,
+        whatsapp_token_length: WA.token ? WA.token.length : 0,
         phone_number_id: WA.phoneId || "MISSING",
         verify_token: WA.verifyToken ? "set" : "MISSING",
         app_secret: WA.appSecret ? "set" : "MISSING (التوقيع مش بيتحقق)",
