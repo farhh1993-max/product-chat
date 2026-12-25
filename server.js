@@ -133,6 +133,7 @@ function ruleAnswer(text, f) {
       return `${prod.name} ${prod.long}`;
     }
     if (prod) return `${prod.name}: ${prod.long || prod.short}`;
+    if (f.authenticity) return f.authenticity;
     return "كل عطر مكتوب في صفحته مصدره ووصفه بالتفصيل. تحب أسألك عن عطر معين؟";
   }
 
