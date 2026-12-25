@@ -113,6 +113,8 @@
   const chips = document.getElementById('chips');
   const messages = [];   // {role:'user'|'assistant', content}
   let busy = false;
+  let lastSend = { text: "", at: 0 };   // منع نفس السؤال مرتين بالغلط
+  const rendered = new Set();           // منع عرض نفس الرد مرتين
 
   function el(tag, cls, text){
     const d = document.createElement(tag);
@@ -136,9 +138,17 @@
     return t;
   }
 
+  function newId(){
+    try { return crypto.randomUUID(); } catch(e){ return String(Date.now()) + Math.random().toString(16).slice(2); }
+  }
+
   async function send(text){
     const body = (text != null ? text : input.value).trim();
     if (!body || busy) return;
+    const now = Date.now();
+    if (body === lastSend.text && now - lastSend.at < 800) return;  // ضغطة/إنتر مكرر
+    lastSend = { text: body, at: now };
+    const reqId = newId();
     busy = true; sendBtn.disabled = true;
     input.value = ''; input.style.height = 'auto';
     addMsg('user', body);
@@ -149,11 +159,13 @@
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages })
+        body: JSON.stringify({ messages, client_msg_id: reqId })
       });
       if (!res.ok) throw new Error('http ' + res.status);
       const data = await res.json();
       t.remove();
+      if (rendered.has(reqId)) return;   // الرد اتعرض خلاص
+      rendered.add(reqId);
       addMsg('bot', data.reply);
       messages.push({ role: 'assistant', content: data.reply });
       if (data.handover && data.handover.needed && data.handover.wa_link){
