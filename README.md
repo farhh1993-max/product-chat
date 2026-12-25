@@ -19,7 +19,7 @@ data/product.json
 1. افتح `data/product.json` من صفحة الريبو على GitHub.
 2. اضغط القلم (Edit).
 3. غيّر القيم: `product.name`, `product.price`, `delivery.ksa_days`, `delivery.ksa_cost`, `store.whatsapp` … إلخ.
-4. اضغط **Commit changes**. Render هيعيد النشر لوحده في دقيقة.
+4. اضغط **Commit changes**، وبعدها افتح Render → الخدمة → **Manual Deploy** → **Deploy latest commit**. (الريبو عام، فـ Render ما بيعيدش النشر لوحده على كل تعديل.)
 5. غيّر `"_demo": true` إلى `"_demo": false` عشان تختفي رسالة "نسخة تجريبية".
 
 أهم الحقول:
